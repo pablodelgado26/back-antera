@@ -1,4 +1,5 @@
-import { PrismaClient } from '@prisma/client';
+import { PrismaClient } from "@prisma/client";
+import { createNotification } from "./notificationController.js";
 
 const prisma = new PrismaClient();
 
@@ -10,14 +11,15 @@ export const getOrCreateConversation = async (req, res) => {
     const otherId = parseInt(otherUserId);
 
     // Garantir ordem consistente dos IDs
-    const [smallerId, biggerId] = userId < otherId ? [userId, otherId] : [otherId, userId];
+    const [smallerId, biggerId] =
+      userId < otherId ? [userId, otherId] : [otherId, userId];
 
     let conversation = await prisma.conversation.findFirst({
       where: {
         OR: [
           { user1Id: smallerId, user2Id: biggerId },
-          { user1Id: biggerId, user2Id: smallerId }
-        ]
+          { user1Id: biggerId, user2Id: smallerId },
+        ],
       },
       include: {
         user1: {
@@ -25,29 +27,29 @@ export const getOrCreateConversation = async (req, res) => {
             id: true,
             name: true,
             avatar: true,
-            headline: true
-          }
+            headline: true,
+          },
         },
         user2: {
           select: {
             id: true,
             name: true,
             avatar: true,
-            headline: true
-          }
+            headline: true,
+          },
         },
         messages: {
-          orderBy: { createdAt: 'desc' },
-          take: 1
-        }
-      }
+          orderBy: { createdAt: "desc" },
+          take: 1,
+        },
+      },
     });
 
     if (!conversation) {
       conversation = await prisma.conversation.create({
         data: {
           user1Id: smallerId,
-          user2Id: biggerId
+          user2Id: biggerId,
         },
         include: {
           user1: {
@@ -55,19 +57,19 @@ export const getOrCreateConversation = async (req, res) => {
               id: true,
               name: true,
               avatar: true,
-              headline: true
-            }
+              headline: true,
+            },
           },
           user2: {
             select: {
               id: true,
               name: true,
               avatar: true,
-              headline: true
-            }
+              headline: true,
+            },
           },
-          messages: true
-        }
+          messages: true,
+        },
       });
     }
 
@@ -84,10 +86,7 @@ export const getUserConversations = async (req, res) => {
 
     const conversations = await prisma.conversation.findMany({
       where: {
-        OR: [
-          { user1Id: userId },
-          { user2Id: userId }
-        ]
+        OR: [{ user1Id: userId }, { user2Id: userId }],
       },
       include: {
         user1: {
@@ -95,44 +94,44 @@ export const getUserConversations = async (req, res) => {
             id: true,
             name: true,
             avatar: true,
-            headline: true
-          }
+            headline: true,
+          },
         },
         user2: {
           select: {
             id: true,
             name: true,
             avatar: true,
-            headline: true
-          }
+            headline: true,
+          },
         },
         messages: {
-          orderBy: { createdAt: 'desc' },
-          take: 1
+          orderBy: { createdAt: "desc" },
+          take: 1,
         },
         _count: {
           select: {
             messages: {
               where: {
                 receiverId: userId,
-                isRead: false
-              }
-            }
-          }
-        }
+                isRead: false,
+              },
+            },
+          },
+        },
       },
       orderBy: {
-        lastMessageAt: 'desc'
-      }
+        lastMessageAt: "desc",
+      },
     });
 
     // Formatar para incluir o outro usuário
-    const formattedConversations = conversations.map(conv => {
+    const formattedConversations = conversations.map((conv) => {
       const otherUser = conv.user1Id === userId ? conv.user2 : conv.user1;
       return {
         ...conv,
         otherUser,
-        unreadCount: conv._count.messages
+        unreadCount: conv._count.messages,
       };
     });
 
@@ -154,23 +153,31 @@ export const sendMessage = async (req, res) => {
         content,
         conversationId: parseInt(conversationId),
         senderId: userId,
-        receiverId: parseInt(receiverId)
+        receiverId: parseInt(receiverId),
       },
       include: {
         sender: {
           select: {
             id: true,
             name: true,
-            avatar: true
-          }
-        }
-      }
+            avatar: true,
+          },
+        },
+      },
     });
 
     // Atualizar timestamp da conversa
     await prisma.conversation.update({
       where: { id: parseInt(conversationId) },
-      data: { lastMessageAt: new Date() }
+      data: { lastMessageAt: new Date() },
+    });
+
+    // Notificar o destinatário
+    await createNotification({
+      recipientId: parseInt(receiverId),
+      senderId: userId,
+      type: "message",
+      body: content.length > 80 ? content.substring(0, 80) + "..." : content,
     });
 
     res.status(201).json({ success: true, data: message });
@@ -191,16 +198,16 @@ export const getConversationMessages = async (req, res) => {
       where: { conversationId: parseInt(conversationId) },
       skip: parseInt(skip),
       take: parseInt(limit),
-      orderBy: { createdAt: 'desc' },
+      orderBy: { createdAt: "desc" },
       include: {
         sender: {
           select: {
             id: true,
             name: true,
-            avatar: true
-          }
-        }
-      }
+            avatar: true,
+          },
+        },
+      },
     });
 
     // Marcar como lidas as mensagens recebidas
@@ -208,13 +215,13 @@ export const getConversationMessages = async (req, res) => {
       where: {
         conversationId: parseInt(conversationId),
         receiverId: userId,
-        isRead: false
+        isRead: false,
       },
-      data: { isRead: true }
+      data: { isRead: true },
     });
 
     const total = await prisma.message.count({
-      where: { conversationId: parseInt(conversationId) }
+      where: { conversationId: parseInt(conversationId) },
     });
 
     res.json({
@@ -224,8 +231,8 @@ export const getConversationMessages = async (req, res) => {
         page: parseInt(page),
         limit: parseInt(limit),
         total,
-        totalPages: Math.ceil(total / limit)
-      }
+        totalPages: Math.ceil(total / limit),
+      },
     });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
@@ -242,12 +249,12 @@ export const markAsRead = async (req, res) => {
       where: {
         conversationId: parseInt(conversationId),
         receiverId: userId,
-        isRead: false
+        isRead: false,
       },
-      data: { isRead: true }
+      data: { isRead: true },
     });
 
-    res.json({ success: true, message: 'Mensagens marcadas como lidas' });
+    res.json({ success: true, message: "Mensagens marcadas como lidas" });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
   }
@@ -261,8 +268,8 @@ export const getUnreadCount = async (req, res) => {
     const count = await prisma.message.count({
       where: {
         receiverId: userId,
-        isRead: false
-      }
+        isRead: false,
+      },
     });
 
     res.json({ success: true, data: { unreadCount: count } });

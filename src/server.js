@@ -11,32 +11,34 @@ const port = process.env.PORT || 3000; // Define a porta do servidor
 const app = express();
 
 // Middlewares
-app.use(cors({
-  origin: '*', // Em produção, especificar domínios permitidos
-  credentials: true
-}));
+app.use(
+  cors({
+    origin: "*", // Em produção, especificar domínios permitidos
+    credentials: true,
+  }),
+);
 
-app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+app.use(express.json({ limit: "10mb" }));
+app.use(express.urlencoded({ extended: true, limit: "10mb" }));
 
 // Rotas
-app.use("/api", router)
-
-// Error handling
-app.use((err, req, res, next) => {
-  console.error(err.stack);
-  res.status(500).json({
-    success: false,
-    error: 'Algo deu errado!',
-    message: process.env.NODE_ENV === 'development' ? err.message : undefined
-  });
-});
+app.use("/api", router);
 
 // 404 handler
 app.use((req, res) => {
   res.status(404).json({
     success: false,
-    error: 'Rota não encontrada'
+    error: "Rota não encontrada",
+  });
+});
+
+// Error handling (deve ser o último middleware)
+app.use((err, req, res, next) => {
+  console.error(err.stack);
+  res.status(500).json({
+    success: false,
+    error: "Algo deu errado!",
+    message: process.env.NODE_ENV === "development" ? err.message : undefined,
   });
 });
 
@@ -44,5 +46,5 @@ app.use((req, res) => {
 app.listen(port, () => {
   console.log(`🚀 Antera Chat API rodando na porta ${port}`);
   console.log(`📍 http://localhost:${port}/api`);
-  console.log(`🌱 Ambiente: ${process.env.NODE_ENV || 'development'}`);
+  console.log(`🌱 Ambiente: ${process.env.NODE_ENV || "development"}`);
 });

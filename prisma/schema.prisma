@@ -27,37 +27,45 @@ model User {
   website         String?
   phone           String?
   isVerified      Boolean  @default(false)
-  
+
   // Profile completeness
   profileViews    Int      @default(0)
-  
+
   // Relacionamentos
   posts           Post[]
   comments        Comment[]
   likes           Like[]
   jobs            Job[]
-  
+
   // Conexões
   sentConnections     Connection[] @relation("ConnectionSender")
   receivedConnections Connection[] @relation("ConnectionReceiver")
-  
+
+  // Seguidores
+  followers           Follow[]     @relation("Following")
+  following           Follow[]     @relation("Follower")
+
   // Mensagens
   sentMessages     Message[] @relation("MessageSender")
   receivedMessages Message[] @relation("MessageReceiver")
-  
+
   // Conversas
   conversationsAsUser1 Conversation[] @relation("ConversationUser1")
   conversationsAsUser2 Conversation[] @relation("ConversationUser2")
-  
+
+  // Notificações
+  sentNotifications     Notification[] @relation("NotificationSender")
+  receivedNotifications Notification[] @relation("NotificationRecipient")
+
   // Experiência profissional
   experiences     Experience[]
   educations      Education[]
   skills          UserSkill[]
-  
+
   // Empresa associada
   companyId       Int?
   company         Company?  @relation(fields: [companyId], references: [id])
-  
+
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 
@@ -313,4 +321,48 @@ model JobApplication {
   updatedAt       DateTime @updatedAt
 
   @@map("job_applications")
+}
+model Follow {
+  id          Int      @id @default(autoincrement())
+
+  followerId  Int
+  follower    User     @relation("Follower", fields: [followerId], references: [id], onDelete: Cascade)
+
+  followingId Int
+  following   User     @relation("Following", fields: [followingId], references: [id], onDelete: Cascade)
+
+  createdAt   DateTime @default(now())
+
+  @@unique([followerId, followingId])
+  @@map("follows")
+}
+
+model Notification {
+  id          Int      @id @default(autoincrement())
+
+  // Quem recebe a notificação
+  recipientId Int
+  recipient   User     @relation("NotificationRecipient", fields: [recipientId], references: [id], onDelete: Cascade)
+
+  // Quem gerou a notificação
+  senderId    Int
+  sender      User     @relation("NotificationSender", fields: [senderId], references: [id], onDelete: Cascade)
+
+  // Tipo: follow | like | comment | message
+  type        String
+
+  // Referência opcional ao post (para like/comment)
+  postId      Int?
+
+  // Referência opcional ao comentário
+  commentId   Int?
+
+  // Mensagem extra (ex: trecho do comentário)
+  body        String?
+
+  isRead      Boolean  @default(false)
+
+  createdAt   DateTime @default(now())
+
+  @@map("notifications")
 }

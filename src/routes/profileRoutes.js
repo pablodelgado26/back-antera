@@ -10,7 +10,12 @@ import {
   deleteEducation,
   addSkill,
   removeSkill,
-  searchUsers
+  searchUsers,
+  followUser,
+  unfollowUser,
+  getFollowers,
+  getFollowing,
+  getUserPosts
 } from '../controllers/profileController.js';
 
 const router = Router();
@@ -19,6 +24,15 @@ const router = Router();
 router.get('/search', authMiddleware, searchUsers);
 router.get('/:id', authMiddleware, getUserProfile);
 router.put('/', authMiddleware, updateProfile);
+
+// Posts do usuário
+router.get('/:id/posts', authMiddleware, getUserPosts);
+
+// Seguidores / Seguindo
+router.post('/:id/follow', authMiddleware, followUser);
+router.delete('/:id/follow', authMiddleware, unfollowUser);
+router.get('/:id/followers', authMiddleware, getFollowers);
+router.get('/:id/following', authMiddleware, getFollowing);
 
 // Experiências
 router.post('/experiences', authMiddleware, addExperience);

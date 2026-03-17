@@ -1,4 +1,5 @@
 import { PrismaClient } from "@prisma/client";
+import { createNotification } from "./notificationController.js";
 
 const prisma = new PrismaClient();
 
@@ -8,9 +9,17 @@ export const createPost = async (req, res) => {
     const { content, imageUrl, videoUrl } = req.body;
     const userId = req.userId;
 
+    // Exige pelo menos conteúdo, imagem ou vídeo
+    if (!content && !imageUrl && !videoUrl) {
+      return res.status(400).json({
+        success: false,
+        error: "A publicação deve ter texto, imagem ou vídeo",
+      });
+    }
+
     const post = await prisma.post.create({
       data: {
-        content,
+        content: content || "",
         imageUrl,
         videoUrl,
         authorId: userId,
@@ -162,7 +171,7 @@ export const updatePost = async (req, res) => {
   try {
     const { id } = req.params;
     const { content, imageUrl, videoUrl } = req.body;
-    const userId = req.user.userId;
+    const userId = req.userId;
 
     // Verificar se o usuário é o autor
     const existingPost = await prisma.post.findUnique({
@@ -201,7 +210,7 @@ export const updatePost = async (req, res) => {
 export const deletePost = async (req, res) => {
   try {
     const { id } = req.params;
-    const userId = req.user.userId;
+    const userId = req.userId;
 
     const existingPost = await prisma.post.findUnique({
       where: { id: parseInt(id) },
@@ -228,7 +237,7 @@ export const deletePost = async (req, res) => {
 export const toggleLike = async (req, res) => {
   try {
     const { id } = req.params;
-    const userId = req.user.userId;
+    const userId = req.userId;
 
     const existingLike = await prisma.like.findUnique({
       where: {
@@ -253,6 +262,20 @@ export const toggleLike = async (req, res) => {
       },
     });
 
+    // Notificar o autor do post
+    const post = await prisma.post.findUnique({
+      where: { id: parseInt(id) },
+      select: { authorId: true },
+    });
+    if (post) {
+      await createNotification({
+        recipientId: post.authorId,
+        senderId: userId,
+        type: "like",
+        postId: parseInt(id),
+      });
+    }
+
     res.json({ success: true, liked: true });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
@@ -264,7 +287,7 @@ export const addComment = async (req, res) => {
   try {
     const { id } = req.params;
     const { content } = req.body;
-    const userId = req.user.userId;
+    const userId = req.userId;
 
     const comment = await prisma.comment.create({
       data: {
@@ -283,6 +306,22 @@ export const addComment = async (req, res) => {
       },
     });
 
+    // Notificar o autor do post
+    const post = await prisma.post.findUnique({
+      where: { id: parseInt(id) },
+      select: { authorId: true },
+    });
+    if (post) {
+      await createNotification({
+        recipientId: post.authorId,
+        senderId: userId,
+        type: "comment",
+        postId: parseInt(id),
+        commentId: comment.id,
+        body: content.length > 80 ? content.substring(0, 80) + "..." : content,
+      });
+    }
+
     res.status(201).json({ success: true, data: comment });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
@@ -293,7 +332,7 @@ export const addComment = async (req, res) => {
 export const deleteComment = async (req, res) => {
   try {
     const { commentId } = req.params;
-    const userId = req.user.userId;
+    const userId = req.userId;
 
     const comment = await prisma.comment.findUnique({
       where: { id: parseInt(commentId) },
