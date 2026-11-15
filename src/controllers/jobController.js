@@ -2,16 +2,23 @@ import { PrismaClient } from "@prisma/client";
 
 const prisma = new PrismaClient();
 
+const isVip = user =>
+  !!user?.vipUntil && new Date(user.vipUntil).getTime() > Date.now();
+
 // Criar vaga
 export const createJob = async (req, res) => {
   try {
     const {
       title,
+      companyName,
       description,
       location,
+      city,
       jobType,
       workplaceType,
+      mode,
       salaryRange,
+      salary,
       requirements,
       benefits,
       externalApplicationUrl,
@@ -19,35 +26,74 @@ export const createJob = async (req, res) => {
     } = req.body;
     const userId = req.userId;
 
-    const job = await prisma.job.create({
-      data: {
-        title,
-        description,
-        location,
-        jobType,
-        workplaceType,
-        salaryRange,
-        requirements,
-        benefits,
-        externalApplicationUrl,
-        companyId: null, // Sem empresa, vaga associada ao usuário
-        postedById: userId,
-        expiresAt: expiresAt ? new Date(expiresAt) : null,
-      },
-      include: {
-        company: true,
-        postedBy: {
-          select: {
-            id: true,
-            name: true,
-            avatar: true,
-          },
+    if (!String(title || "").trim() || !String(companyName || "").trim() ||
+        !String(description || "").trim() || !String(city || location || "").trim()) {
+      return res.status(400).json({
+        success: false,
+        error: "Cargo, empresa, cidade e descrição são obrigatórios.",
+      });
+    }
+
+    const job = await prisma.$transaction(async transaction => {
+      const owner = await transaction.user.findUnique({
+        where: { id: userId },
+        select: { id: true, vipUntil: true },
+      });
+      if (!owner) throw Object.assign(new Error("Usuário não encontrado."), { status: 404 });
+      const count = await transaction.job.count({ where: { postedById: userId } });
+      if (!isVip(owner) && count >= 3) {
+        throw Object.assign(new Error("O plano grátis permite até 3 vagas. Ative o VIP para publicar sem limite."), { status: 403, code: "FREE_PLAN_LIMIT" });
+      }
+      return transaction.job.create({
+        data: {
+          title: String(title).trim(),
+          companyName: String(companyName).trim(),
+          description: String(description).trim(),
+          location: String(city || location).trim(),
+          jobType: jobType || "CLT",
+          workplaceType: mode || workplaceType || "Presencial",
+          salaryRange: salary || salaryRange || null,
+          requirements,
+          benefits,
+          externalApplicationUrl,
+          companyId: null,
+          postedById: userId,
+          expiresAt: expiresAt ? new Date(expiresAt) : null,
         },
-      },
+        include: {
+          company: true,
+          postedBy: {
+            select: {
+              id: true,
+              name: true,
+              avatar: true,
+              headline: true,
+              vipUntil: true,
+            },
+          },
+          applications: true,
+          bookmarks: { where: { userId }, select: { id: true } },
+        },
+      });
     });
 
-    res.status(201).json({ success: true, data: job });
+    res.status(201).json({
+      success: true,
+      data: {
+        ...job,
+        city: job.location,
+        mode: job.workplaceType,
+        salary: job.salaryRange,
+        saved: false,
+        isVip: isVip(job.postedBy),
+      },
+    });
   } catch (error) {
+    if (error.code === "FREE_PLAN_LIMIT") {
+      return res.status(error.status).json({ success: false, code: error.code, error: error.message });
+    }
+    if (error.status) return res.status(error.status).json({ success: false, error: error.message });
+    console.error("Erro ao criar vaga:", error);
     res.status(500).json({ success: false, error: error.message });
   }
 };
@@ -62,6 +108,7 @@ export const getAllJobs = async (req, res) => {
       workplaceType,
       location,
       search,
+      saved,
     } = req.query;
     const skip = (page - 1) * limit;
 
@@ -70,13 +117,19 @@ export const getAllJobs = async (req, res) => {
       ...(jobType && { jobType }),
       ...(workplaceType && { workplaceType }),
       ...(location && {
-        location: { contains: location, mode: "insensitive" },
+        location: { contains: location },
       }),
       ...(search && {
         OR: [
-          { title: { contains: search, mode: "insensitive" } },
-          { description: { contains: search, mode: "insensitive" } },
+          { title: { contains: search } },
+          { description: { contains: search } },
+          { companyName: { contains: search } },
+          { location: { contains: search } },
+          { postedBy: { is: { name: { contains: search } } } },
         ],
+      }),
+      ...(saved === "true" && {
+        bookmarks: { some: { userId: req.userId } },
       }),
     };
 
@@ -84,7 +137,7 @@ export const getAllJobs = async (req, res) => {
       where,
       skip: parseInt(skip),
       take: parseInt(limit),
-      orderBy: { createdAt: "desc" },
+      orderBy: [{ createdAt: "desc" }],
       include: {
         company: true,
         postedBy: {
@@ -92,16 +145,38 @@ export const getAllJobs = async (req, res) => {
             id: true,
             name: true,
             avatar: true,
+            headline: true,
+            vipUntil: true,
           },
         },
+        applications: {
+          where: { candidateUserId: req.userId },
+          select: { id: true },
+        },
+        bookmarks: {
+          where: { userId: req.userId },
+          select: { id: true },
+        },
+        _count: { select: { applications: true } },
       },
     });
 
     const total = await prisma.job.count({ where });
+    jobs.sort((a, b) => Number(isVip(b.postedBy)) - Number(isVip(a.postedBy)) || b.createdAt - a.createdAt);
 
     res.json({
       success: true,
-      data: jobs,
+      data: jobs.map(job => ({
+        ...job,
+        companyName: job.companyName || job.company?.name || job.postedBy.name,
+        city: job.location,
+        mode: job.workplaceType,
+        salary: job.salaryRange,
+        saved: job.bookmarks.length > 0,
+        alreadyApplied: job.applications.length > 0,
+        applicationsCount: job._count.applications,
+        isVip: isVip(job.postedBy),
+      })),
       pagination: {
         page: parseInt(page),
         limit: parseInt(limit),
@@ -130,6 +205,7 @@ export const getJobById = async (req, res) => {
             name: true,
             avatar: true,
             headline: true,
+            vipUntil: true,
           },
         },
       },
@@ -159,9 +235,11 @@ export const updateJob = async (req, res) => {
       });
     }
 
+    const allowed = ["title", "companyName", "description", "location", "jobType", "workplaceType", "salaryRange", "requirements", "benefits", "externalApplicationUrl", "expiresAt", "isActive"];
+    const data = Object.fromEntries(Object.entries(updateData).filter(([key]) => allowed.includes(key)));
     const job = await prisma.job.update({
       where: { id: parseInt(id) },
-      data: updateData,
+      data,
       include: {
         company: true,
       },
@@ -232,7 +310,8 @@ export const deactivateJob = async (req, res) => {
 export const applyToJob = async (req, res) => {
   try {
     const { id } = req.params;
-    const { name, email, phone, resumeUrl, education } = req.body;
+    const userId = req.userId;
+    const { phone, resumeUrl, education } = req.body;
 
     // Verificar se a vaga existe e está ativa
     const job = await prisma.job.findUnique({
@@ -247,10 +326,20 @@ export const applyToJob = async (req, res) => {
     }
 
     // Verificar se já existe candidatura com este email para esta vaga
+    if (job.postedById === userId) {
+      return res.status(400).json({ success: false, error: "Você não pode se candidatar à sua própria vaga." });
+    }
+
+    const candidate = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, name: true, email: true, phone: true, vipUntil: true },
+    });
+    if (!candidate) return res.status(401).json({ success: false, error: "Sessão inválida." });
+
     const existingApplication = await prisma.jobApplication.findFirst({
       where: {
         jobId: parseInt(id),
-        email: email,
+        OR: [{ candidateUserId: userId }, { email: candidate.email }],
       },
     });
 
@@ -262,27 +351,35 @@ export const applyToJob = async (req, res) => {
     }
 
     // Criar candidatura
-    const application = await prisma.jobApplication.create({
-      data: {
-        jobId: parseInt(id),
-        name,
-        email,
-        phone,
-        resumeUrl: resumeUrl || null,
-        education: JSON.stringify(education),
-      },
-    });
-
-    // Incrementar contador de candidatos
-    await prisma.job.update({
-      where: { id: parseInt(id) },
-      data: { applicantsCount: { increment: 1 } },
+    const application = await prisma.$transaction(async transaction => {
+      const created = await transaction.jobApplication.create({
+        data: {
+          jobId: parseInt(id),
+          candidateUserId: userId,
+          name: candidate.name,
+          email: candidate.email,
+          phone: phone || candidate.phone || "",
+          resumeUrl: resumeUrl || null,
+          education: JSON.stringify(education || {}),
+          isPriority: isVip(candidate),
+        },
+        include: {
+          candidateUser: {
+            select: { id: true, name: true, headline: true, avatar: true, vipUntil: true },
+          },
+        },
+      });
+      await transaction.job.update({
+        where: { id: parseInt(id) },
+        data: { applicantsCount: { increment: 1 } },
+      });
+      return created;
     });
 
     res.status(201).json({
       success: true,
       data: application,
-      message: "Candidatura enviada com sucesso!",
+      message: application.isPriority ? "Candidatura prioritária enviada!" : "Candidatura enviada com sucesso!",
     });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
@@ -318,12 +415,18 @@ export const getJobApplications = async (req, res) => {
       where,
       skip: parseInt(skip),
       take: parseInt(limit),
-      orderBy: { createdAt: "desc" },
+      orderBy: [{ isPriority: "desc" }, { createdAt: "asc" }],
+      include: {
+        candidateUser: {
+          select: { id: true, name: true, headline: true, avatar: true, vipUntil: true },
+        },
+      },
     });
 
     // Parse education JSON
     const applicationsWithParsedData = applications.map((app) => ({
       ...app,
+      priority: app.isPriority,
       education: JSON.parse(app.education),
     }));
 
@@ -341,6 +444,30 @@ export const getJobApplications = async (req, res) => {
     });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
+  }
+};
+
+export const setJobSaved = async (req, res) => {
+  const jobId = Number(req.params.id);
+  if (!Number.isInteger(jobId) || jobId <= 0) {
+    return res.status(400).json({ success: false, error: "ID de vaga inválido." });
+  }
+  try {
+    const job = await prisma.job.findUnique({ where: { id: jobId }, select: { id: true } });
+    if (!job) return res.status(404).json({ success: false, error: "Vaga não encontrada." });
+    if (req.body.saved === false) {
+      await prisma.jobBookmark.deleteMany({ where: { jobId, userId: req.userId } });
+    } else {
+      await prisma.jobBookmark.upsert({
+        where: { jobId_userId: { jobId, userId: req.userId } },
+        create: { jobId, userId: req.userId },
+        update: {},
+      });
+    }
+    res.json({ success: true, saved: req.body.saved !== false });
+  } catch (error) {
+    console.error("Erro ao salvar vaga:", error);
+    res.status(500).json({ success: false, error: "Não foi possível salvar a vaga." });
   }
 };
 

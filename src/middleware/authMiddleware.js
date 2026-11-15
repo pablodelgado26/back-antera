@@ -1,6 +1,6 @@
-import jwt from "jsonwebtoken";
+import { jwtVerify } from "jose";
 
-const authMiddleware = (req, res, next) => {
+const authMiddleware = async (req, res, next) => {
   const authHeader = req.headers.authorization;
 
   //Verificar se o token exite
@@ -24,14 +24,26 @@ const authMiddleware = (req, res, next) => {
   }
 
   //Verificar  se o  token é válido
-  jwt.verify(token, process.env.JWT_SECRET, (err, decoded) => {
-    if (err) {
-      return res.status(401).json({ error: "token inválido!" });
-    }
+  if (!process.env.JWT_SECRET) {
+    return res.status(500).json({ success: false, error: "Autenticação indisponível no servidor." });
+  }
 
-    req.userId = decoded.id;
+  try {
+    const { payload: decoded } = await jwtVerify(
+      token,
+      new TextEncoder().encode(process.env.JWT_SECRET),
+      { algorithms: ["HS256"] },
+    );
+    if (!Number.isInteger(Number(decoded.id))) {
+      return res.status(401).json({ success: false, error: "Token inválido." });
+    }
+    const userId = Number(decoded.id);
+    req.userId = userId;
+    req.user = { id: userId, userId };
     return next();
-  });
+  } catch {
+    return res.status(401).json({ success: false, error: "Token inválido ou expirado." });
+  }
 };
 
 export default authMiddleware;

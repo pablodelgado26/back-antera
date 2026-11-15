@@ -8,7 +8,12 @@ export const getOrCreateConversation = async (req, res) => {
   try {
     const userId = req.userId;
     const { otherUserId } = req.params;
-    const otherId = parseInt(otherUserId);
+    const otherId = Number(otherUserId);
+    if (!Number.isInteger(otherId) || otherId <= 0 || otherId === userId) {
+      return res.status(400).json({ success: false, error: "Destinatário inválido." });
+    }
+    const otherUser = await prisma.user.findUnique({ where: { id: otherId }, select: { id: true } });
+    if (!otherUser) return res.status(404).json({ success: false, error: "Destinatário não encontrado." });
 
     // Garantir ordem consistente dos IDs
     const [smallerId, biggerId] =
@@ -147,13 +152,33 @@ export const sendMessage = async (req, res) => {
     const userId = req.userId;
     const { conversationId } = req.params;
     const { content, receiverId } = req.body;
+    const parsedConversationId = Number(conversationId);
+    const parsedReceiverId = Number(receiverId);
+    const normalizedContent = String(content || "").trim();
+
+    if (!Number.isInteger(parsedConversationId) || parsedConversationId <= 0 ||
+        !Number.isInteger(parsedReceiverId) || parsedReceiverId <= 0 ||
+        !normalizedContent || normalizedContent.length > 2000) {
+      return res.status(400).json({ success: false, error: "Informe uma conversa, destinatário e mensagem válidos." });
+    }
+    const conversation = await prisma.conversation.findUnique({
+      where: { id: parsedConversationId },
+      select: { id: true, user1Id: true, user2Id: true },
+    });
+    if (!conversation || ![conversation.user1Id, conversation.user2Id].includes(userId)) {
+      return res.status(404).json({ success: false, error: "Conversa não encontrada." });
+    }
+    const expectedReceiverId = conversation.user1Id === userId ? conversation.user2Id : conversation.user1Id;
+    if (parsedReceiverId !== expectedReceiverId) {
+      return res.status(400).json({ success: false, error: "Destinatário não pertence a esta conversa." });
+    }
 
     const message = await prisma.message.create({
       data: {
-        content,
-        conversationId: parseInt(conversationId),
+        content: normalizedContent,
+        conversationId: parsedConversationId,
         senderId: userId,
-        receiverId: parseInt(receiverId),
+        receiverId: parsedReceiverId,
       },
       include: {
         sender: {
@@ -168,16 +193,16 @@ export const sendMessage = async (req, res) => {
 
     // Atualizar timestamp da conversa
     await prisma.conversation.update({
-      where: { id: parseInt(conversationId) },
+      where: { id: parsedConversationId },
       data: { lastMessageAt: new Date() },
     });
 
     // Notificar o destinatário
     await createNotification({
-      recipientId: parseInt(receiverId),
+      recipientId: parsedReceiverId,
       senderId: userId,
       type: "message",
-      body: content.length > 80 ? content.substring(0, 80) + "..." : content,
+      body: normalizedContent.length > 80 ? normalizedContent.substring(0, 80) + "..." : normalizedContent,
     });
 
     res.status(201).json({ success: true, data: message });
@@ -193,9 +218,20 @@ export const getConversationMessages = async (req, res) => {
     const { conversationId } = req.params;
     const { page = 1, limit = 50 } = req.query;
     const skip = (page - 1) * limit;
+    const parsedConversationId = Number(conversationId);
+    if (!Number.isInteger(parsedConversationId) || parsedConversationId <= 0) {
+      return res.status(400).json({ success: false, error: "ID de conversa inválido." });
+    }
+    const conversation = await prisma.conversation.findUnique({
+      where: { id: parsedConversationId },
+      select: { user1Id: true, user2Id: true },
+    });
+    if (!conversation || ![conversation.user1Id, conversation.user2Id].includes(userId)) {
+      return res.status(404).json({ success: false, error: "Conversa não encontrada." });
+    }
 
     const messages = await prisma.message.findMany({
-      where: { conversationId: parseInt(conversationId) },
+      where: { conversationId: parsedConversationId },
       skip: parseInt(skip),
       take: parseInt(limit),
       orderBy: { createdAt: "desc" },
@@ -213,7 +249,7 @@ export const getConversationMessages = async (req, res) => {
     // Marcar como lidas as mensagens recebidas
     await prisma.message.updateMany({
       where: {
-        conversationId: parseInt(conversationId),
+        conversationId: parsedConversationId,
         receiverId: userId,
         isRead: false,
       },
@@ -221,7 +257,7 @@ export const getConversationMessages = async (req, res) => {
     });
 
     const total = await prisma.message.count({
-      where: { conversationId: parseInt(conversationId) },
+      where: { conversationId: parsedConversationId },
     });
 
     res.json({
@@ -244,10 +280,21 @@ export const markAsRead = async (req, res) => {
   try {
     const userId = req.userId;
     const { conversationId } = req.params;
+    const parsedConversationId = Number(conversationId);
+    if (!Number.isInteger(parsedConversationId) || parsedConversationId <= 0) {
+      return res.status(400).json({ success: false, error: "ID de conversa inválido." });
+    }
+    const conversation = await prisma.conversation.findUnique({
+      where: { id: parsedConversationId },
+      select: { user1Id: true, user2Id: true },
+    });
+    if (!conversation || ![conversation.user1Id, conversation.user2Id].includes(userId)) {
+      return res.status(404).json({ success: false, error: "Conversa não encontrada." });
+    }
 
     await prisma.message.updateMany({
       where: {
-        conversationId: parseInt(conversationId),
+        conversationId: parsedConversationId,
         receiverId: userId,
         isRead: false,
       },

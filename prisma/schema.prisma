@@ -27,6 +27,8 @@ model User {
   website         String?
   phone           String?
   isVerified      Boolean  @default(false)
+  accountType     String   @default("Profissional")
+  vipUntil        DateTime?
 
   // Profile completeness
   profileViews    Int      @default(0)
@@ -36,6 +38,12 @@ model User {
   comments        Comment[]
   likes           Like[]
   jobs            Job[]
+  products        Product[] @relation("ProductSeller")
+  reservedProducts Product[] @relation("ProductReservedBy")
+  jobBookmarks    JobBookmark[]
+  jobApplications JobApplication[] @relation("JobApplicant")
+  vipSubscriptions VipSubscription[]
+  passwordResetTokens PasswordResetToken[]
 
   // Conexões
   sentConnections     Connection[] @relation("ConnectionSender")
@@ -145,6 +153,7 @@ model Like {
 model Job {
   id                      Int              @id @default(autoincrement())
   title                   String
+  companyName             String?
   description             String
   location                String
   jobType                 String           // Full-time, Part-time, Contract, Internship
@@ -161,6 +170,7 @@ model Job {
   postedBy                User             @relation(fields: [postedById], references: [id])
   
   applications            JobApplication[]
+  bookmarks               JobBookmark[]
   
   isActive                Boolean          @default(true)
   applicantsCount         Int              @default(0)
@@ -301,6 +311,9 @@ model JobApplication {
   
   jobId           Int
   job             Job      @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  candidateUserId Int?
+  candidateUser   User?    @relation("JobApplicant", fields: [candidateUserId], references: [id], onDelete: SetNull)
+  isPriority      Boolean  @default(false)
   
   // Dados do candidato
   name            String
@@ -322,6 +335,68 @@ model JobApplication {
 
   @@map("job_applications")
 }
+
+model JobBookmark {
+  id        Int      @id @default(autoincrement())
+  jobId     Int
+  job       Job      @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  userId    Int
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@unique([jobId, userId])
+  @@map("job_bookmarks")
+}
+
+model Product {
+  id             Int       @id @default(autoincrement())
+  name           String
+  description    String
+  city           String
+  emoji          String    @default("✨")
+  price          Float
+  oldPrice       Float?
+  sellerId       Int
+  seller         User      @relation("ProductSeller", fields: [sellerId], references: [id], onDelete: Cascade)
+  reservedById   Int?
+  reservedBy     User?     @relation("ProductReservedBy", fields: [reservedById], references: [id], onDelete: SetNull)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([sellerId, createdAt])
+  @@map("products")
+}
+
+model VipSubscription {
+  id            Int      @id @default(autoincrement())
+  userId        Int
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  plan          String
+  paymentMethod String
+  status        String   @default("active")
+  startsAt      DateTime @default(now())
+  expiresAt     DateTime
+  canceledAt    DateTime?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([userId, status, expiresAt])
+  @@map("vip_subscriptions")
+}
+
+model PasswordResetToken {
+  id        Int       @id @default(autoincrement())
+  userId    Int
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId, expiresAt])
+  @@map("password_reset_tokens")
+}
+
 model Follow {
   id          Int      @id @default(autoincrement())
 

@@ -9,6 +9,8 @@ import connectionRoutes from "./connectionRoutes.js";
 import profileRoutes from "./profileRoutes.js";
 import companyRoutes from "./companyRoutes.js";
 import notificationRoutes from "./notificationRoutes.js";
+import productRoutes from "./productRoutes.js";
+import vipRoutes from "./vipRoutes.js";
 
 import authMiddleware from "../middleware/authMiddleware.js";
 
@@ -35,5 +37,7 @@ router.use("/connections", connectionRoutes);
 router.use("/profile", profileRoutes);
 router.use("/companies", companyRoutes);
 router.use("/notifications", notificationRoutes);
+router.use("/products", productRoutes);
+router.use("/vip", vipRoutes);
 
 export default router;

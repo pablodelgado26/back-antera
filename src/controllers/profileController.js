@@ -23,6 +23,8 @@ export const getUserProfile = async (req, res) => {
         website: true,
         phone: true,
         isVerified: true,
+        accountType: true,
+        vipUntil: true,
         profileViews: true,
         company: {
           select: {
@@ -159,6 +161,8 @@ export const updateProfile = async (req, res) => {
         location: true,
         website: true,
         phone: true,
+        accountType: true,
+        vipUntil: true,
         company: true,
       },
     });
