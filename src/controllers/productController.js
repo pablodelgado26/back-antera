@@ -1,6 +1,6 @@
-import { PrismaClient } from "@prisma/client";
+import prisma from "../lib/prisma.js";
+import { badRequest, cleanText, isHttpUrl, notFound, paginationMeta, parseId, parsePagination, serverError } from "../utils/http.js";
 
-const prisma = new PrismaClient();
 const sellerSelect = {
   id: true,
   name: true,
@@ -32,6 +32,7 @@ export async function getProducts(req, res) {
     };
     const products = await prisma.product.findMany({
       where,
+      take: 200,
       orderBy: { createdAt: "desc" },
       include: { seller: { select: sellerSelect } },
     });
@@ -66,14 +67,19 @@ export async function getProduct(req, res) {
 }
 
 export async function createProduct(req, res) {
-  const { name, description, city, emoji = "✨", price, oldPrice } = req.body;
+  const { name, description, city, emoji = "✨", price, oldPrice, imageUrl } = req.body;
   const numericPrice = Number(price);
   const numericOldPrice = oldPrice === undefined || oldPrice === null || oldPrice === "" ? null : Number(oldPrice);
-  if (!String(name || "").trim() || !String(description || "").trim() || !String(city || "").trim()) {
+  if (!String(name || "").trim() || String(name).length > 120 ||
+      !String(description || "").trim() || String(description).length > 1000 ||
+      !String(city || "").trim() || String(city).length > 120) {
     return res.status(400).json({ success: false, error: "Nome, descrição e cidade são obrigatórios." });
   }
   if (!Number.isFinite(numericPrice) || numericPrice <= 0) {
     return res.status(400).json({ success: false, error: "Informe um preço válido." });
+  }
+  if (imageUrl && !isHttpUrl(imageUrl)) {
+    return res.status(400).json({ success: false, error: "Foto do produto inválida." });
   }
   if (numericOldPrice !== null && (!Number.isFinite(numericOldPrice) || numericOldPrice <= numericPrice)) {
     return res.status(400).json({ success: false, error: "O preço antigo precisa ser maior que o preço atual." });
@@ -96,6 +102,7 @@ export async function createProduct(req, res) {
           description: String(description).trim(),
           city: String(city).trim(),
           emoji: String(emoji).trim().slice(0, 8) || "✨",
+          imageUrl: imageUrl || null,
           price: numericPrice,
           oldPrice: numericOldPrice,
           sellerId: owner.id,
@@ -114,13 +121,16 @@ export async function createProduct(req, res) {
 
 export async function updateProduct(req, res) {
   if (!isValidId(req.params.id)) return res.status(400).json({ success: false, error: "ID de produto inválido." });
-  const allowed = ["name", "description", "city", "emoji", "price", "oldPrice"];
+  const allowed = ["name", "description", "city", "emoji", "price", "oldPrice", "imageUrl"];
   const data = Object.fromEntries(Object.entries(req.body).filter(([key]) => allowed.includes(key)));
   if ("price" in data) data.price = Number(data.price);
   if ("oldPrice" in data) data.oldPrice = data.oldPrice === "" || data.oldPrice === null ? null : Number(data.oldPrice);
   if ("price" in data && (!Number.isFinite(data.price) || data.price <= 0) ||
       ("oldPrice" in data && data.oldPrice !== null && !Number.isFinite(data.oldPrice))) {
     return res.status(400).json({ success: false, error: "Revise os preços informados." });
+  }
+  if (data.imageUrl && !isHttpUrl(data.imageUrl)) {
+    return res.status(400).json({ success: false, error: "Foto do produto inválida." });
   }
   try {
     const existing = await prisma.product.findUnique({ where: { id: Number(req.params.id) } });

@@ -43,6 +43,7 @@ model User {
   jobBookmarks    JobBookmark[]
   jobApplications JobApplication[] @relation("JobApplicant")
   vipSubscriptions VipSubscription[]
+  payments         Payment[]
   passwordResetTokens PasswordResetToken[]
 
   // Conexões
@@ -116,6 +117,8 @@ model Post {
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
 
+  @@index([authorId, createdAt])
+  @@index([createdAt])
   @@map("posts")
 }
 
@@ -132,6 +135,7 @@ model Comment {
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
+  @@index([postId, createdAt])
   @@map("comments")
 }
 
@@ -180,6 +184,8 @@ model Job {
   updatedAt               DateTime         @updatedAt
   expiresAt               DateTime?
 
+  @@index([postedById, createdAt])
+  @@index([isActive, createdAt])
   @@map("jobs")
 }
 
@@ -224,6 +230,7 @@ model Conversation {
 model Message {
   id             Int          @id @default(autoincrement())
   content        String
+  imageUrl       String?
   
   conversationId Int
   conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
@@ -238,6 +245,8 @@ model Message {
   
   createdAt      DateTime     @default(now())
 
+  @@index([conversationId, createdAt])
+  @@index([receiverId, isRead])
   @@map("messages")
 }
 
@@ -257,6 +266,7 @@ model Experience {
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
+  @@index([userId, startDate])
   @@map("experiences")
 }
 
@@ -275,6 +285,7 @@ model Education {
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
+  @@index([userId, startDate])
   @@map("educations")
 }
 
@@ -333,6 +344,8 @@ model JobApplication {
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 
+  @@unique([jobId, candidateUserId])
+  @@index([jobId, isPriority, createdAt])
   @@map("job_applications")
 }
 
@@ -354,6 +367,7 @@ model Product {
   description    String
   city           String
   emoji          String    @default("✨")
+  imageUrl       String?
   price          Float
   oldPrice       Float?
   sellerId       Int
@@ -382,6 +396,26 @@ model VipSubscription {
 
   @@index([userId, status, expiresAt])
   @@map("vip_subscriptions")
+}
+
+model Payment {
+  id           Int       @id @default(autoincrement())
+  userId       Int
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  plan         String
+  amount       Float
+  status       String    @default("pending")
+  mpPaymentId  String?   @unique
+  qrCode       String?
+  qrCodeBase64 String?
+  ticketUrl    String?
+  expiresAt    DateTime?
+  paidAt       DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@index([userId, status])
+  @@map("payments")
 }
 
 model PasswordResetToken {
@@ -439,5 +473,6 @@ model Notification {
 
   createdAt   DateTime @default(now())
 
+  @@index([recipientId, isRead, createdAt])
   @@map("notifications")
 }

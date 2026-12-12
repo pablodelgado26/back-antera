@@ -1,19 +1,24 @@
-import { PrismaClient } from '@prisma/client';
+import prisma from '../lib/prisma.js';
+import { badRequest, cleanText, isHttpUrl, notFound, paginationMeta, parseId, parsePagination, serverError } from "../utils/http.js";
 
-const prisma = new PrismaClient();
 
 // Enviar solicitação de conexão
 export const sendConnectionRequest = async (req, res) => {
   try {
     const senderId = req.userId;
-    const { receiverId } = req.body;
+    const receiverId = parseId(req.body.receiverId);
+    if (!receiverId || receiverId === senderId) {
+      return badRequest(res, "Destinatário inválido.");
+    }
+    const receiver = await prisma.user.findUnique({ where: { id: receiverId }, select: { id: true } });
+    if (!receiver) return notFound(res, "Usuário não encontrado.");
 
     // Verificar se já existe conexão
     const existing = await prisma.connection.findFirst({
       where: {
         OR: [
-          { senderId, receiverId: parseInt(receiverId) },
-          { senderId: parseInt(receiverId), receiverId: senderId }
+          { senderId, receiverId },
+          { senderId: receiverId, receiverId: senderId }
         ]
       }
     });
@@ -28,7 +33,7 @@ export const sendConnectionRequest = async (req, res) => {
     const connection = await prisma.connection.create({
       data: {
         senderId,
-        receiverId: parseInt(receiverId),
+        receiverId,
         status: 'pending'
       },
       include: {
@@ -53,7 +58,7 @@ export const sendConnectionRequest = async (req, res) => {
 
     res.status(201).json({ success: true, data: connection });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    serverError(res, error);
   }
 };
 
@@ -72,6 +77,9 @@ export const acceptConnection = async (req, res) => {
         success: false,
         error: 'Não autorizado'
       });
+    }
+    if (connection.status !== 'pending') {
+      return badRequest(res, 'Esta solicitação já foi respondida.');
     }
 
     const updated = await prisma.connection.update({
@@ -99,7 +107,7 @@ export const acceptConnection = async (req, res) => {
 
     res.json({ success: true, data: updated });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    serverError(res, error);
   }
 };
 
@@ -126,7 +134,7 @@ export const rejectConnection = async (req, res) => {
 
     res.json({ success: true, message: 'Solicitação rejeitada' });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    serverError(res, error);
   }
 };
 
@@ -134,7 +142,9 @@ export const rejectConnection = async (req, res) => {
 export const getUserConnections = async (req, res) => {
   try {
     const userId = req.userId;
-    const { status = 'accepted' } = req.query;
+    const status = ['pending', 'accepted', 'rejected'].includes(req.query.status)
+      ? req.query.status
+      : 'accepted';
 
     const connections = await prisma.connection.findMany({
       where: {
@@ -178,7 +188,7 @@ export const getUserConnections = async (req, res) => {
 
     res.json({ success: true, data: formatted });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    serverError(res, error);
   }
 };
 
@@ -208,7 +218,7 @@ export const getPendingRequests = async (req, res) => {
 
     res.json({ success: true, data: requests });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    serverError(res, error);
   }
 };
 
@@ -235,7 +245,7 @@ export const removeConnection = async (req, res) => {
 
     res.json({ success: true, message: 'Conexão removida' });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    serverError(res, error);
   }
 };
 
@@ -269,6 +279,6 @@ export const checkConnectionStatus = async (req, res) => {
       }
     });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    serverError(res, error);
   }
 };

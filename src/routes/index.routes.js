@@ -11,6 +11,7 @@ import companyRoutes from "./companyRoutes.js";
 import notificationRoutes from "./notificationRoutes.js";
 import productRoutes from "./productRoutes.js";
 import vipRoutes from "./vipRoutes.js";
+import uploadRoutes from "./uploadRoutes.js";
 
 import authMiddleware from "../middleware/authMiddleware.js";
 
@@ -39,5 +40,6 @@ router.use("/companies", companyRoutes);
 router.use("/notifications", notificationRoutes);
 router.use("/products", productRoutes);
 router.use("/vip", vipRoutes);
+router.use("/uploads", uploadRoutes);
 
 export default router;

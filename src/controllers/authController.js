@@ -1,10 +1,10 @@
-import { PrismaClient } from "@prisma/client";
+import prisma from "../lib/prisma.js";
 import bcrypt from "bcryptjs";
 import { createHash, randomBytes } from "node:crypto";
 import { SignJWT } from "jose";
 import nodemailer from "nodemailer";
+import { badRequest, cleanText, isHttpUrl, notFound, paginationMeta, parseId, parsePagination, serverError } from "../utils/http.js";
 
-const prisma = new PrismaClient();
 const passwordResetTtlMs = 60 * 60 * 1000;
 const passwordResetCooldownMs = 60 * 1000;
 
@@ -31,32 +31,23 @@ function getMailConfig() {
   };
 }
 
+// Hash descartável para o login gastar o mesmo tempo quando o e-mail
+// não existe (evita descobrir e-mails cadastrados pelo tempo de resposta).
+const DUMMY_HASH = "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy";
+
+async function signToken(user) {
+  return new SignJWT({ id: user.id })
+    .setProtectedHeader({ alg: "HS256" })
+    .setIssuedAt()
+    .setExpirationTime("24h")
+    .sign(new TextEncoder().encode(process.env.JWT_SECRET));
+}
+
 function hashResetToken(token) {
   return createHash("sha256").update(token).digest("hex");
 }
 
 class AuthController {
-  // Listar todos os usuários
-  async getAllUsers(req, res) {
-    try {
-      const users = await prisma.user.findMany({
-        select: {
-          id: true,
-          name: true,
-          email: true,
-          headline: true,
-          avatar: true,
-          location: true,
-          createdAt: true,
-        },
-      });
-      res.json(users);
-    } catch (error) {
-      console.error("Erro ao listar usuários:", error);
-      res.status(500).json({ error: "Erro ao listar usuários" });
-    }
-  }
-
   //Registrar um novo usuário
   async register(req, res) {
     try {
@@ -64,16 +55,16 @@ class AuthController {
       const normalizedEmail = String(email || "").trim().toLowerCase();
       const normalizedName = String(name || "").trim();
 
-      if (normalizedName.length < 2 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+      if (normalizedName.length < 2 || normalizedName.length > 80 || normalizedEmail.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
         return res.status(400).json({
           success: false,
           error: "Informe um nome e um e-mail válidos.",
         });
       }
-      if (typeof password !== "string" || password.length < 6) {
+      if (typeof password !== "string" || password.length < 6 || password.length > 72) {
         return res.status(400).json({
           success: false,
-          error: "A senha precisa ter pelo menos 6 caracteres.",
+          error: "A senha precisa ter entre 6 e 72 caracteres.",
         });
       }
       if (!["Profissional", "Empresa/vendedor"].includes(accountType)) {
@@ -94,7 +85,7 @@ class AuthController {
         });
       }
 
-      const hashedPassword = await bcrypt.hash(password, 10);
+      const hashedPassword = await bcrypt.hash(password, 12);
 
       const user = await prisma.user.create({
         data: {
@@ -116,18 +107,7 @@ class AuthController {
         },
       });
 
-      if (!process.env.JWT_SECRET) {
-        throw new Error("JWT_SECRET não está configurado no servidor.");
-      }
-      const token = await new SignJWT({
-        id: user.id,
-        name: user.name,
-        email: user.email,
-      })
-        .setProtectedHeader({ alg: "HS256" })
-        .setIssuedAt()
-        .setExpirationTime("24h")
-        .sign(new TextEncoder().encode(process.env.JWT_SECRET));
+      const token = await signToken(user);
 
       return res.status(201).json({
         success: true,
@@ -138,6 +118,9 @@ class AuthController {
         },
       });
     } catch (error) {
+      if (error.code === "P2002") {
+        return res.status(409).json({ success: false, error: "Este e-mail já está em uso." });
+      }
       console.error("Erro ao criar novo usuário:", error);
       res.status(500).json({ success: false, error: "Erro ao criar novo usuário." });
     }
@@ -158,27 +141,18 @@ class AuthController {
         where: { email: normalizedEmail },
       });
 
+      const isPasswordValid = await bcrypt.compare(
+        password.slice(0, 72),
+        user?.password || DUMMY_HASH,
+      );
       if (!user) {
         return res.status(401).json({ success: false, error: "E-mail ou senha incorretos." });
       }
-
-      const isPasswordValid = await bcrypt.compare(password, user.password);
       if (!isPasswordValid) {
         return res.status(401).json({ success: false, error: "E-mail ou senha incorretos." });
       }
 
-      if (!process.env.JWT_SECRET) {
-        throw new Error("JWT_SECRET não está configurado no servidor.");
-      }
-      const token = await new SignJWT({
-        id: user.id,
-        name: user.name,
-        email: user.email,
-      })
-        .setProtectedHeader({ alg: "HS256" })
-        .setIssuedAt()
-        .setExpirationTime("24h")
-        .sign(new TextEncoder().encode(process.env.JWT_SECRET));
+      const token = await signToken(user);
 
       // Remover senha do retorno
       const { password: _, ...userWithoutPassword } = user;
@@ -275,10 +249,10 @@ class AuthController {
     if (typeof token !== "string" || !/^[a-f0-9]{64}$/i.test(token)) {
       return res.status(400).json({ success: false, error: "Link de redefinição inválido ou expirado." });
     }
-    if (typeof password !== "string" || password.length < 6) {
+    if (typeof password !== "string" || password.length < 6 || password.length > 72) {
       return res.status(400).json({
         success: false,
-        error: "A nova senha precisa ter pelo menos 6 caracteres.",
+        error: "A nova senha precisa ter entre 6 e 72 caracteres.",
       });
     }
 
@@ -291,7 +265,7 @@ class AuthController {
         return res.status(400).json({ success: false, error: "Link de redefinição inválido ou expirado." });
       }
 
-      const hashedPassword = await bcrypt.hash(password, 10);
+      const hashedPassword = await bcrypt.hash(password, 12);
       await prisma.$transaction(async transaction => {
         const claimed = await transaction.passwordResetToken.updateMany({
           where: {

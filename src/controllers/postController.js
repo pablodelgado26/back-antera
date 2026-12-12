@@ -1,13 +1,18 @@
-import { PrismaClient } from "@prisma/client";
+import prisma from "../lib/prisma.js";
 import { createNotification } from "./notificationController.js";
+import { badRequest, cleanText, isHttpUrl, notFound, paginationMeta, parseId, parsePagination, serverError } from "../utils/http.js";
 
-const prisma = new PrismaClient();
 
 // Criar post
 export const createPost = async (req, res) => {
   try {
-    const { content, imageUrl, videoUrl } = req.body;
     const userId = req.userId;
+    const content = cleanText(req.body.content, 2000) || "";
+    const imageUrl = req.body.imageUrl || null;
+    const videoUrl = req.body.videoUrl || null;
+    if ((imageUrl && !isHttpUrl(imageUrl)) || (videoUrl && !isHttpUrl(videoUrl))) {
+      return badRequest(res, "Imagem/vídeo precisam ser URLs http(s) válidas.");
+    }
 
     // Exige pelo menos conteúdo, imagem ou vídeo
     if (!content && !imageUrl && !videoUrl) {
@@ -19,7 +24,7 @@ export const createPost = async (req, res) => {
 
     const post = await prisma.post.create({
       data: {
-        content: content || "",
+        content,
         imageUrl,
         videoUrl,
         authorId: userId,
@@ -40,19 +45,18 @@ export const createPost = async (req, res) => {
 
     res.status(201).json({ success: true, data: post });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    serverError(res, error);
   }
 };
 
 // Listar todos os posts (Feed)
 export const getAllPosts = async (req, res) => {
   try {
-    const { page = 1, limit = 10 } = req.query;
-    const skip = (page - 1) * limit;
+    const { page, limit, skip } = parsePagination(req.query, { defaultLimit: 10 });
 
     const posts = await prisma.post.findMany({
-      skip: parseInt(skip),
-      take: parseInt(limit),
+      skip,
+      take: limit,
       orderBy: { createdAt: "desc" },
       include: {
         author: {
@@ -96,25 +100,21 @@ export const getAllPosts = async (req, res) => {
     res.json({
       success: true,
       data: posts,
-      pagination: {
-        page: parseInt(page),
-        limit: parseInt(limit),
-        total,
-        totalPages: Math.ceil(total / limit),
-      },
+      pagination: paginationMeta({ page, limit }, total),
     });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    serverError(res, error);
   }
 };
 
 // Buscar post por ID
 export const getPostById = async (req, res) => {
   try {
-    const { id } = req.params;
+    const id = parseId(req.params.id);
+    if (!id) return badRequest(res, "ID de publicação inválido.");
 
     const post = await prisma.post.update({
-      where: { id: parseInt(id) },
+      where: { id },
       data: { viewsCount: { increment: 1 } },
       include: {
         author: {
@@ -162,7 +162,8 @@ export const getPostById = async (req, res) => {
 
     res.json({ success: true, data: post });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    if (error.code === "P2025") return notFound(res, "Publicação não encontrada.");
+    serverError(res, error);
   }
 };
 
@@ -170,8 +171,17 @@ export const getPostById = async (req, res) => {
 export const updatePost = async (req, res) => {
   try {
     const { id } = req.params;
-    const { content, imageUrl, videoUrl } = req.body;
     const userId = req.userId;
+    const data = {};
+    if (req.body.content !== undefined) data.content = cleanText(req.body.content, 2000) || "";
+    for (const field of ["imageUrl", "videoUrl"]) {
+      if (req.body[field] !== undefined) {
+        if (req.body[field] && !isHttpUrl(req.body[field])) {
+          return badRequest(res, "Imagem/vídeo precisam ser URLs http(s) válidas.");
+        }
+        data[field] = req.body[field] || null;
+      }
+    }
 
     // Verificar se o usuário é o autor
     const existingPost = await prisma.post.findUnique({
@@ -187,7 +197,7 @@ export const updatePost = async (req, res) => {
 
     const post = await prisma.post.update({
       where: { id: parseInt(id) },
-      data: { content, imageUrl, videoUrl },
+      data,
       include: {
         author: {
           select: {
@@ -202,7 +212,7 @@ export const updatePost = async (req, res) => {
 
     res.json({ success: true, data: post });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    serverError(res, error);
   }
 };
 
@@ -229,7 +239,7 @@ export const deletePost = async (req, res) => {
 
     res.json({ success: true, message: "Post deletado com sucesso" });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    serverError(res, error);
   }
 };
 
@@ -238,6 +248,12 @@ export const toggleLike = async (req, res) => {
   try {
     const { id } = req.params;
     const userId = req.userId;
+
+    const targetPost = await prisma.post.findUnique({
+      where: { id: parseInt(id) },
+      select: { id: true, authorId: true },
+    });
+    if (!targetPost) return notFound(res, "Publicação não encontrada.");
 
     const existingLike = await prisma.like.findUnique({
       where: {
@@ -262,23 +278,16 @@ export const toggleLike = async (req, res) => {
       },
     });
 
-    // Notificar o autor do post
-    const post = await prisma.post.findUnique({
-      where: { id: parseInt(id) },
-      select: { authorId: true },
+    await createNotification({
+      recipientId: targetPost.authorId,
+      senderId: userId,
+      type: "like",
+      postId: parseInt(id),
     });
-    if (post) {
-      await createNotification({
-        recipientId: post.authorId,
-        senderId: userId,
-        type: "like",
-        postId: parseInt(id),
-      });
-    }
 
     res.json({ success: true, liked: true });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    serverError(res, error);
   }
 };
 
@@ -286,8 +295,14 @@ export const toggleLike = async (req, res) => {
 export const addComment = async (req, res) => {
   try {
     const { id } = req.params;
-    const { content } = req.body;
     const userId = req.userId;
+    const content = cleanText(req.body.content, 500);
+    if (!content) return badRequest(res, "Escreva um comentário antes de enviar.");
+    const targetPost = await prisma.post.findUnique({
+      where: { id: parseInt(id) },
+      select: { id: true, authorId: true },
+    });
+    if (!targetPost) return notFound(res, "Publicação não encontrada.");
 
     const comment = await prisma.comment.create({
       data: {
@@ -306,25 +321,18 @@ export const addComment = async (req, res) => {
       },
     });
 
-    // Notificar o autor do post
-    const post = await prisma.post.findUnique({
-      where: { id: parseInt(id) },
-      select: { authorId: true },
-    });
-    if (post) {
-      await createNotification({
-        recipientId: post.authorId,
+    await createNotification({
+        recipientId: targetPost.authorId,
         senderId: userId,
         type: "comment",
         postId: parseInt(id),
         commentId: comment.id,
         body: content.length > 80 ? content.substring(0, 80) + "..." : content,
       });
-    }
 
     res.status(201).json({ success: true, data: comment });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    serverError(res, error);
   }
 };
 
@@ -336,9 +344,10 @@ export const deleteComment = async (req, res) => {
 
     const comment = await prisma.comment.findUnique({
       where: { id: parseInt(commentId) },
+      include: { post: { select: { authorId: true } } },
     });
 
-    if (!comment || comment.authorId !== userId) {
+    if (!comment || (comment.authorId !== userId && comment.post.authorId !== userId)) {
       return res.status(403).json({
         success: false,
         error: "Não autorizado",
@@ -351,6 +360,6 @@ export const deleteComment = async (req, res) => {
 
     res.json({ success: true, message: "Comentário deletado" });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    serverError(res, error);
   }
 };

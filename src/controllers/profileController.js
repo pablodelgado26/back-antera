@@ -1,27 +1,36 @@
-import { PrismaClient } from "@prisma/client";
+import prisma from "../lib/prisma.js";
 import { createNotification } from "./notificationController.js";
 
-const prisma = new PrismaClient();
+function parseDate(value) {
+  if (!value) return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? undefined : date;
+}
+import { badRequest, cleanText, isHttpUrl, notFound, paginationMeta, parseId, parsePagination, serverError } from "../utils/http.js";
+
 
 // Buscar perfil do usuário
 export const getUserProfile = async (req, res) => {
   try {
-    const { id } = req.params;
-    const currentUserId = req.user?.userId;
+    const id = parseId(req.params.id);
+    const currentUserId = req.userId;
+    if (!id) return badRequest(res, "ID de usuário inválido.");
+    const isOwnProfile = currentUserId === id;
 
     const user = await prisma.user.findUnique({
-      where: { id: parseInt(id) },
+      where: { id },
       select: {
         id: true,
         name: true,
-        email: true,
+        // E-mail e telefone são privados: só o dono do perfil os recebe.
+        ...(isOwnProfile ? { email: true } : {}),
         headline: true,
         bio: true,
         avatar: true,
         coverImage: true,
         location: true,
         website: true,
-        phone: true,
+        ...(isOwnProfile ? { phone: true } : {}),
         isVerified: true,
         accountType: true,
         vipUntil: true,
@@ -81,9 +90,9 @@ export const getUserProfile = async (req, res) => {
     }
 
     // Incrementar views se não for o próprio usuário
-    if (currentUserId && currentUserId !== parseInt(id)) {
+    if (!isOwnProfile) {
       await prisma.user.update({
-        where: { id: parseInt(id) },
+        where: { id },
         data: { profileViews: { increment: 1 } },
       });
     }
@@ -94,12 +103,12 @@ export const getUserProfile = async (req, res) => {
 
     // Verificar se o usuário atual segue este perfil
     let isFollowing = false;
-    if (currentUserId && currentUserId !== parseInt(id)) {
+    if (!isOwnProfile) {
       const follow = await prisma.follow.findUnique({
         where: {
           followerId_followingId: {
             followerId: currentUserId,
-            followingId: parseInt(id),
+            followingId: id,
           },
         },
       });
@@ -117,7 +126,7 @@ export const getUserProfile = async (req, res) => {
       },
     });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    serverError(res, error);
   }
 };
 
@@ -125,31 +134,37 @@ export const getUserProfile = async (req, res) => {
 export const updateProfile = async (req, res) => {
   try {
     const userId = req.userId;
-    const {
-      name,
-      headline,
-      bio,
-      avatar,
-      coverImage,
-      location,
-      website,
-      phone,
-      companyId,
-    } = req.body;
+    const limits = { name: 80, headline: 120, bio: 500, avatar: 2048, coverImage: 2048, location: 120, website: 2048, phone: 30 };
+    const data = {};
+    for (const [field, max] of Object.entries(limits)) {
+      if (req.body[field] === undefined) continue;
+      const value = cleanText(req.body[field], max);
+      if (value === null) return badRequest(res, `Campo ${field} inválido.`);
+      data[field] = value || null;
+    }
+    if (data.name !== undefined && (!data.name || data.name.length < 2)) {
+      return badRequest(res, "Informe um nome válido.");
+    }
+    for (const field of ["avatar", "coverImage", "website"]) {
+      if (data[field] && !isHttpUrl(data[field])) {
+        return badRequest(res, "Use uma URL válida começando com http:// ou https://.");
+      }
+    }
+    if (req.body.companyId !== undefined) {
+      if (req.body.companyId === null) {
+        data.companyId = null;
+      } else {
+        const companyId = parseId(req.body.companyId);
+        if (!companyId) return badRequest(res, "Empresa inválida.");
+        const company = await prisma.company.findUnique({ where: { id: companyId }, select: { id: true } });
+        if (!company) return notFound(res, "Empresa não encontrada.");
+        data.companyId = companyId;
+      }
+    }
 
     const user = await prisma.user.update({
       where: { id: userId },
-      data: {
-        name,
-        headline,
-        bio,
-        avatar,
-        coverImage,
-        location,
-        website,
-        phone,
-        ...(companyId && { companyId: parseInt(companyId) }),
-      },
+      data,
       select: {
         id: true,
         name: true,
@@ -169,7 +184,7 @@ export const updateProfile = async (req, res) => {
 
     res.json({ success: true, data: user });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    serverError(res, error);
   }
 };
 
@@ -187,22 +202,27 @@ export const addExperience = async (req, res) => {
       isCurrent,
     } = req.body;
 
+    const start = parseDate(startDate);
+    const end = endDate ? parseDate(endDate) : null;
+    if (!cleanText(title, 120) || !cleanText(companyName, 120) || !start || end === undefined || (end && end < start)) {
+      return badRequest(res, "Informe cargo, empresa e datas válidas da experiência.");
+    }
     const experience = await prisma.experience.create({
       data: {
-        title,
-        companyName,
-        location,
-        description,
-        startDate: new Date(startDate),
-        endDate: endDate ? new Date(endDate) : null,
-        isCurrent,
+        title: cleanText(title, 120),
+        companyName: cleanText(companyName, 120),
+        location: cleanText(location, 120),
+        description: cleanText(description, 1000),
+        startDate: start,
+        endDate: end,
+        isCurrent: !!isCurrent,
         userId,
       },
     });
 
     res.status(201).json({ success: true, data: experience });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    serverError(res, error);
   }
 };
 
@@ -220,14 +240,27 @@ export const updateExperience = async (req, res) => {
       return res.status(403).json({ success: false, error: "Não autorizado" });
     }
 
+    const data = {};
+    for (const [field, max] of Object.entries({ title: 120, companyName: 120, location: 120, description: 1000 })) {
+      if (req.body[field] !== undefined) data[field] = cleanText(req.body[field], max);
+    }
+    if (req.body.startDate !== undefined) {
+      data.startDate = parseDate(req.body.startDate);
+      if (!data.startDate) return badRequest(res, "Data de início inválida.");
+    }
+    if (req.body.endDate !== undefined) {
+      data.endDate = req.body.endDate ? parseDate(req.body.endDate) : null;
+      if (data.endDate === undefined) return badRequest(res, "Data de término inválida.");
+    }
+    if (req.body.isCurrent !== undefined) data.isCurrent = !!req.body.isCurrent;
     const experience = await prisma.experience.update({
       where: { id: parseInt(id) },
-      data: req.body,
+      data,
     });
 
     res.json({ success: true, data: experience });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    serverError(res, error);
   }
 };
 
@@ -251,7 +284,7 @@ export const deleteExperience = async (req, res) => {
 
     res.json({ success: true, message: "Experiência deletada" });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    serverError(res, error);
   }
 };
 
@@ -262,21 +295,26 @@ export const addEducation = async (req, res) => {
     const { school, degree, fieldOfStudy, startDate, endDate, description } =
       req.body;
 
+    const start = parseDate(startDate);
+    const end = endDate ? parseDate(endDate) : null;
+    if (!cleanText(school, 160) || !cleanText(degree, 160) || !start || end === undefined || (end && end < start)) {
+      return badRequest(res, "Informe instituição, curso e datas válidas.");
+    }
     const education = await prisma.education.create({
       data: {
-        school,
-        degree,
-        fieldOfStudy,
-        startDate: new Date(startDate),
-        endDate: endDate ? new Date(endDate) : null,
-        description,
+        school: cleanText(school, 160),
+        degree: cleanText(degree, 160),
+        fieldOfStudy: cleanText(fieldOfStudy, 160),
+        startDate: start,
+        endDate: end,
+        description: cleanText(description, 1000),
         userId,
       },
     });
 
     res.status(201).json({ success: true, data: education });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    serverError(res, error);
   }
 };
 
@@ -300,7 +338,7 @@ export const deleteEducation = async (req, res) => {
 
     res.json({ success: true, message: "Educação deletada" });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    serverError(res, error);
   }
 };
 
@@ -308,12 +346,18 @@ export const deleteEducation = async (req, res) => {
 export const addSkill = async (req, res) => {
   try {
     const userId = req.userId;
-    const { skillName } = req.body;
+    const skillName = cleanText(req.body.skillName, 60);
+    if (!skillName) return badRequest(res, "Informe o nome da habilidade.");
 
-    // Buscar ou criar skill
-    let skill = await prisma.skill.findFirst({
-      where: { name: { equals: skillName, mode: "insensitive" } },
+    // SQLite não suporta mode:"insensitive" no Prisma; o contains do
+    // SQLite já ignora maiúsculas em ASCII, e conferimos a igualdade aqui.
+    const candidates = await prisma.skill.findMany({
+      where: { name: { contains: skillName } },
+      take: 20,
     });
+    let skill = candidates.find(
+      candidate => candidate.name.toLowerCase() === skillName.toLowerCase(),
+    );
 
     if (!skill) {
       skill = await prisma.skill.create({
@@ -340,7 +384,7 @@ export const addSkill = async (req, res) => {
         error: "Skill já adicionada",
       });
     }
-    res.status(500).json({ success: false, error: error.message });
+    serverError(res, error);
   }
 };
 
@@ -364,15 +408,15 @@ export const removeSkill = async (req, res) => {
 
     res.json({ success: true, message: "Skill removida" });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    serverError(res, error);
   }
 };
 
 // Buscar usuários (pesquisa)
 export const searchUsers = async (req, res) => {
   try {
-    const { q, page = 1, limit = 10 } = req.query;
-    const skip = (page - 1) * limit;
+    const q = cleanText(req.query.q, 100);
+    const { page, limit, skip } = parsePagination(req.query, { defaultLimit: 10 });
 
     if (!q) {
       return res.status(400).json({
@@ -384,9 +428,9 @@ export const searchUsers = async (req, res) => {
     const users = await prisma.user.findMany({
       where: {
         OR: [
-          { name: { contains: q, mode: "insensitive" } },
-          { headline: { contains: q, mode: "insensitive" } },
-          { bio: { contains: q, mode: "insensitive" } },
+          { name: { contains: q } },
+          { headline: { contains: q } },
+          { bio: { contains: q } },
         ],
       },
       select: {
@@ -396,6 +440,8 @@ export const searchUsers = async (req, res) => {
         avatar: true,
         location: true,
         isVerified: true,
+        accountType: true,
+        vipUntil: true,
         company: {
           select: {
             id: true,
@@ -404,16 +450,16 @@ export const searchUsers = async (req, res) => {
           },
         },
       },
-      skip: parseInt(skip),
-      take: parseInt(limit),
+      skip,
+      take: limit,
     });
 
     const total = await prisma.user.count({
       where: {
         OR: [
-          { name: { contains: q, mode: "insensitive" } },
-          { headline: { contains: q, mode: "insensitive" } },
-          { bio: { contains: q, mode: "insensitive" } },
+          { name: { contains: q } },
+          { headline: { contains: q } },
+          { bio: { contains: q } },
         ],
       },
     });
@@ -421,15 +467,10 @@ export const searchUsers = async (req, res) => {
     res.json({
       success: true,
       data: users,
-      pagination: {
-        page: parseInt(page),
-        limit: parseInt(limit),
-        total,
-        totalPages: Math.ceil(total / limit),
-      },
+      pagination: paginationMeta({ page, limit }, total),
     });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    serverError(res, error);
   }
 };
 // Seguir usuário
@@ -443,6 +484,12 @@ export const followUser = async (req, res) => {
         .status(400)
         .json({ success: false, error: "Não pode seguir a si mesmo" });
     }
+
+    const target = await prisma.user.findUnique({
+      where: { id: parseInt(followingId) },
+      select: { id: true },
+    });
+    if (!target) return notFound(res, "Usuário não encontrado.");
 
     const follow = await prisma.follow.create({
       data: {
@@ -465,7 +512,7 @@ export const followUser = async (req, res) => {
         .status(400)
         .json({ success: false, error: "Já segue este usuário" });
     }
-    res.status(500).json({ success: false, error: error.message });
+    serverError(res, error);
   }
 };
 
@@ -486,7 +533,8 @@ export const unfollowUser = async (req, res) => {
 
     res.json({ success: true, message: "Deixou de seguir" });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    if (error.code === "P2025") return notFound(res, "Você não segue este usuário.");
+    serverError(res, error);
   }
 };
 
@@ -494,8 +542,7 @@ export const unfollowUser = async (req, res) => {
 export const getFollowers = async (req, res) => {
   try {
     const { id } = req.params;
-    const { page = 1, limit = 20 } = req.query;
-    const skip = (parseInt(page) - 1) * parseInt(limit);
+    const { page, limit, skip } = parsePagination(req.query, { defaultLimit: 20 });
 
     const followers = await prisma.follow.findMany({
       where: { followingId: parseInt(id) },
@@ -511,7 +558,7 @@ export const getFollowers = async (req, res) => {
         },
       },
       skip,
-      take: parseInt(limit),
+      take: limit,
       orderBy: { createdAt: "desc" },
     });
 
@@ -522,10 +569,10 @@ export const getFollowers = async (req, res) => {
     res.json({
       success: true,
       data: followers.map((f) => f.follower),
-      pagination: { page: parseInt(page), limit: parseInt(limit), total },
+      pagination: paginationMeta({ page, limit }, total),
     });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    serverError(res, error);
   }
 };
 
@@ -533,8 +580,7 @@ export const getFollowers = async (req, res) => {
 export const getFollowing = async (req, res) => {
   try {
     const { id } = req.params;
-    const { page = 1, limit = 20 } = req.query;
-    const skip = (parseInt(page) - 1) * parseInt(limit);
+    const { page, limit, skip } = parsePagination(req.query, { defaultLimit: 20 });
 
     const following = await prisma.follow.findMany({
       where: { followerId: parseInt(id) },
@@ -550,7 +596,7 @@ export const getFollowing = async (req, res) => {
         },
       },
       skip,
-      take: parseInt(limit),
+      take: limit,
       orderBy: { createdAt: "desc" },
     });
 
@@ -561,10 +607,10 @@ export const getFollowing = async (req, res) => {
     res.json({
       success: true,
       data: following.map((f) => f.following),
-      pagination: { page: parseInt(page), limit: parseInt(limit), total },
+      pagination: paginationMeta({ page, limit }, total),
     });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    serverError(res, error);
   }
 };
 
@@ -573,8 +619,8 @@ export const getFollowing = async (req, res) => {
 export const getUserPosts = async (req, res) => {
   try {
     const { id } = req.params;
-    const { type = "all", page = 1, limit = 12 } = req.query;
-    const skip = (parseInt(page) - 1) * parseInt(limit);
+    const { type = "all" } = req.query;
+    const { page, limit, skip } = parsePagination(req.query, { defaultLimit: 12 });
 
     let whereClause = { authorId: parseInt(id) };
 
@@ -602,7 +648,7 @@ export const getUserPosts = async (req, res) => {
         },
       },
       skip,
-      take: parseInt(limit),
+      take: limit,
       orderBy: { createdAt: "desc" },
     });
 
@@ -611,14 +657,9 @@ export const getUserPosts = async (req, res) => {
     res.json({
       success: true,
       data: posts,
-      pagination: {
-        page: parseInt(page),
-        limit: parseInt(limit),
-        total,
-        totalPages: Math.ceil(total / parseInt(limit)),
-      },
+      pagination: paginationMeta({ page, limit }, total),
     });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    serverError(res, error);
   }
 };

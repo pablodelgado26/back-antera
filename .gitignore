@@ -1,8 +1,10 @@
+node_modules/
 .env
-
-node_modules
-.env*
-!.env.example
-.flaskenv*
-!.env.project
-!.env.vault
+*.db
+*.db-journal
+prisma/*.db
+prisma/*.db-journal
+.DS_Store
+backup-*/
+uploads/*
+!uploads/.gitkeep

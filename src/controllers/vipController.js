@@ -1,6 +1,6 @@
-import { PrismaClient } from "@prisma/client";
+import prisma from "../lib/prisma.js";
+import { paymentsConfigured } from "./paymentController.js";
 
-const prisma = new PrismaClient();
 const plans = {
   weekly: { days: 7, amount: 3 },
   monthly: { days: 30, amount: 12 },
@@ -28,7 +28,8 @@ export async function getVipStatus(req, res) {
         vipUntil: user.vipUntil,
         subscription,
         plans: { weekly: { amount: 3, days: 7 }, monthly: { amount: 12, days: 30 } },
-        demo: true,
+        demo: !paymentsConfigured(),
+        paymentsConfigured: paymentsConfigured(),
       },
     });
   } catch (error) {

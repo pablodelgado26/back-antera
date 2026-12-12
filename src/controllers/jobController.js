@@ -1,9 +1,29 @@
-import { PrismaClient } from "@prisma/client";
+import prisma from "../lib/prisma.js";
+import { badRequest, cleanText, isHttpUrl, notFound, paginationMeta, parseId, parsePagination, serverError } from "../utils/http.js";
 
-const prisma = new PrismaClient();
 
 const isVip = user =>
   !!user?.vipUntil && new Date(user.vipUntil).getTime() > Date.now();
+
+// requirements/benefits são JSON string no banco; aceita array ou texto.
+function normalizeListField(value) {
+  if (value === undefined || value === null || value === "") return null;
+  if (Array.isArray(value)) {
+    return JSON.stringify(value.map(item => String(item).trim()).filter(Boolean).slice(0, 30));
+  }
+  if (typeof value === "string") return value.slice(0, 2000);
+  return undefined;
+}
+
+function parseListField(value) {
+  if (!value) return [];
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed : [value];
+  } catch {
+    return [value];
+  }
+}
 
 // Criar vaga
 export const createJob = async (req, res) => {
@@ -33,6 +53,18 @@ export const createJob = async (req, res) => {
         error: "Cargo, empresa, cidade e descrição são obrigatórios.",
       });
     }
+    const normalizedRequirements = normalizeListField(requirements);
+    const normalizedBenefits = normalizeListField(benefits);
+    if (normalizedRequirements === undefined || normalizedBenefits === undefined) {
+      return badRequest(res, "Requisitos/benefícios devem ser texto ou lista de textos.");
+    }
+    if (externalApplicationUrl && !isHttpUrl(externalApplicationUrl)) {
+      return badRequest(res, "Link externo de candidatura inválido.");
+    }
+    const parsedExpiresAt = expiresAt ? new Date(expiresAt) : null;
+    if (parsedExpiresAt && Number.isNaN(parsedExpiresAt.getTime())) {
+      return badRequest(res, "Data de expiração inválida.");
+    }
 
     const job = await prisma.$transaction(async transaction => {
       const owner = await transaction.user.findUnique({
@@ -46,19 +78,19 @@ export const createJob = async (req, res) => {
       }
       return transaction.job.create({
         data: {
-          title: String(title).trim(),
-          companyName: String(companyName).trim(),
-          description: String(description).trim(),
-          location: String(city || location).trim(),
-          jobType: jobType || "CLT",
-          workplaceType: mode || workplaceType || "Presencial",
-          salaryRange: salary || salaryRange || null,
-          requirements,
-          benefits,
-          externalApplicationUrl,
+          title: String(title).trim().slice(0, 120),
+          companyName: String(companyName).trim().slice(0, 120),
+          description: String(description).trim().slice(0, 3000),
+          location: String(city || location).trim().slice(0, 120),
+          jobType: cleanText(jobType, 40) || "CLT",
+          workplaceType: cleanText(mode || workplaceType, 40) || "Presencial",
+          salaryRange: cleanText(salary || salaryRange, 80),
+          requirements: normalizedRequirements,
+          benefits: normalizedBenefits,
+          externalApplicationUrl: externalApplicationUrl || null,
           companyId: null,
           postedById: userId,
-          expiresAt: expiresAt ? new Date(expiresAt) : null,
+          expiresAt: parsedExpiresAt,
         },
         include: {
           company: true,
@@ -94,39 +126,34 @@ export const createJob = async (req, res) => {
     }
     if (error.status) return res.status(error.status).json({ success: false, error: error.message });
     console.error("Erro ao criar vaga:", error);
-    res.status(500).json({ success: false, error: error.message });
+    serverError(res, error);
   }
 };
 
 // Listar vagas
 export const getAllJobs = async (req, res) => {
   try {
-    const {
-      page = 1,
-      limit = 10,
-      jobType,
-      workplaceType,
-      location,
-      search,
-      saved,
-    } = req.query;
-    const skip = (page - 1) * limit;
+    const { jobType, workplaceType, location, search, saved } = req.query;
+    const { page, limit, skip } = parsePagination(req.query, { defaultLimit: 10 });
 
     const where = {
       isActive: true,
+      OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
       ...(jobType && { jobType }),
       ...(workplaceType && { workplaceType }),
       ...(location && {
         location: { contains: location },
       }),
       ...(search && {
-        OR: [
-          { title: { contains: search } },
-          { description: { contains: search } },
-          { companyName: { contains: search } },
-          { location: { contains: search } },
-          { postedBy: { is: { name: { contains: search } } } },
-        ],
+        AND: [{
+          OR: [
+            { title: { contains: String(search).slice(0, 100) } },
+            { description: { contains: String(search).slice(0, 100) } },
+            { companyName: { contains: String(search).slice(0, 100) } },
+            { location: { contains: String(search).slice(0, 100) } },
+            { postedBy: { is: { name: { contains: String(search).slice(0, 100) } } } },
+          ],
+        }],
       }),
       ...(saved === "true" && {
         bookmarks: { some: { userId: req.userId } },
@@ -135,8 +162,8 @@ export const getAllJobs = async (req, res) => {
 
     const jobs = await prisma.job.findMany({
       where,
-      skip: parseInt(skip),
-      take: parseInt(limit),
+      skip,
+      take: limit,
       orderBy: [{ createdAt: "desc" }],
       include: {
         company: true,
@@ -175,17 +202,14 @@ export const getAllJobs = async (req, res) => {
         saved: job.bookmarks.length > 0,
         alreadyApplied: job.applications.length > 0,
         applicationsCount: job._count.applications,
+        requirementsList: parseListField(job.requirements),
+        benefitsList: parseListField(job.benefits),
         isVip: isVip(job.postedBy),
       })),
-      pagination: {
-        page: parseInt(page),
-        limit: parseInt(limit),
-        total,
-        totalPages: Math.ceil(total / limit),
-      },
+      pagination: paginationMeta({ page, limit }, total),
     });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    serverError(res, error);
   }
 };
 
@@ -211,9 +235,21 @@ export const getJobById = async (req, res) => {
       },
     });
 
-    res.json({ success: true, data: job });
+    res.json({
+      success: true,
+      data: {
+        ...job,
+        city: job.location,
+        mode: job.workplaceType,
+        salary: job.salaryRange,
+        requirementsList: parseListField(job.requirements),
+        benefitsList: parseListField(job.benefits),
+        isVip: isVip(job.postedBy),
+      },
+    });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    if (error.code === "P2025") return notFound(res, "Vaga não encontrada.");
+    serverError(res, error);
   }
 };
 
@@ -237,6 +273,22 @@ export const updateJob = async (req, res) => {
 
     const allowed = ["title", "companyName", "description", "location", "jobType", "workplaceType", "salaryRange", "requirements", "benefits", "externalApplicationUrl", "expiresAt", "isActive"];
     const data = Object.fromEntries(Object.entries(updateData).filter(([key]) => allowed.includes(key)));
+    for (const field of ["requirements", "benefits"]) {
+      if (field in data) {
+        data[field] = normalizeListField(data[field]);
+        if (data[field] === undefined) return badRequest(res, "Requisitos/benefícios devem ser texto ou lista de textos.");
+      }
+    }
+    if (data.externalApplicationUrl && !isHttpUrl(data.externalApplicationUrl)) {
+      return badRequest(res, "Link externo de candidatura inválido.");
+    }
+    if ("expiresAt" in data) {
+      data.expiresAt = data.expiresAt ? new Date(data.expiresAt) : null;
+      if (data.expiresAt && Number.isNaN(data.expiresAt.getTime())) {
+        return badRequest(res, "Data de expiração inválida.");
+      }
+    }
+    if ("isActive" in data) data.isActive = !!data.isActive;
     const job = await prisma.job.update({
       where: { id: parseInt(id) },
       data,
@@ -247,7 +299,7 @@ export const updateJob = async (req, res) => {
 
     res.json({ success: true, data: job });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    serverError(res, error);
   }
 };
 
@@ -274,7 +326,7 @@ export const deleteJob = async (req, res) => {
 
     res.json({ success: true, message: "Vaga deletada com sucesso" });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    serverError(res, error);
   }
 };
 
@@ -302,7 +354,7 @@ export const deactivateJob = async (req, res) => {
 
     res.json({ success: true, data: job });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    serverError(res, error);
   }
 };
 
@@ -318,11 +370,14 @@ export const applyToJob = async (req, res) => {
       where: { id: parseInt(id) },
     });
 
-    if (!job || !job.isActive) {
+    if (!job || !job.isActive || (job.expiresAt && job.expiresAt <= new Date())) {
       return res.status(404).json({
         success: false,
         error: "Vaga não encontrada ou não está mais ativa",
       });
+    }
+    if (resumeUrl && !isHttpUrl(resumeUrl)) {
+      return badRequest(res, "Link do currículo inválido.");
     }
 
     // Verificar se já existe candidatura com este email para esta vaga
@@ -382,7 +437,7 @@ export const applyToJob = async (req, res) => {
       message: application.isPriority ? "Candidatura prioritária enviada!" : "Candidatura enviada com sucesso!",
     });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    serverError(res, error);
   }
 };
 
@@ -391,8 +446,8 @@ export const getJobApplications = async (req, res) => {
   try {
     const { id } = req.params;
     const userId = req.userId;
-    const { page = 1, limit = 20, status } = req.query;
-    const skip = (page - 1) * limit;
+    const { status } = req.query;
+    const { page, limit, skip } = parsePagination(req.query, { defaultLimit: 20 });
 
     // Verificar se o usuário é o dono da vaga
     const job = await prisma.job.findUnique({
@@ -413,8 +468,8 @@ export const getJobApplications = async (req, res) => {
 
     const applications = await prisma.jobApplication.findMany({
       where,
-      skip: parseInt(skip),
-      take: parseInt(limit),
+      skip,
+      take: limit,
       orderBy: [{ isPriority: "desc" }, { createdAt: "asc" }],
       include: {
         candidateUser: {
@@ -424,26 +479,25 @@ export const getJobApplications = async (req, res) => {
     });
 
     // Parse education JSON
-    const applicationsWithParsedData = applications.map((app) => ({
-      ...app,
-      priority: app.isPriority,
-      education: JSON.parse(app.education),
-    }));
+    const applicationsWithParsedData = applications.map((app) => {
+      let education = {};
+      try {
+        education = JSON.parse(app.education || "{}");
+      } catch {
+        education = { raw: app.education };
+      }
+      return { ...app, priority: app.isPriority, education };
+    });
 
     const total = await prisma.jobApplication.count({ where });
 
     res.json({
       success: true,
       data: applicationsWithParsedData,
-      pagination: {
-        page: parseInt(page),
-        limit: parseInt(limit),
-        total,
-        totalPages: Math.ceil(total / limit),
-      },
+      pagination: paginationMeta({ page, limit }, total),
     });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    serverError(res, error);
   }
 };
 
@@ -490,11 +544,24 @@ export const updateApplicationStatus = async (req, res) => {
       });
     }
 
-    const application = await prisma.jobApplication.update({
+    const allowedStatuses = ["pending", "reviewing", "accepted", "rejected"];
+    if (status !== undefined && !allowedStatuses.includes(status)) {
+      return badRequest(res, "Status de candidatura inválido.");
+    }
+    // A candidatura precisa pertencer a ESTA vaga (antes dava para
+    // alterar candidatura de vaga de outra pessoa pelo ID).
+    const existingApplication = await prisma.jobApplication.findUnique({
       where: { id: parseInt(applicationId) },
+      select: { id: true, jobId: true },
+    });
+    if (!existingApplication || existingApplication.jobId !== parseInt(jobId)) {
+      return notFound(res, "Candidatura não encontrada nesta vaga.");
+    }
+    const application = await prisma.jobApplication.update({
+      where: { id: existingApplication.id },
       data: {
-        status,
-        notes: notes || undefined,
+        status: status || undefined,
+        notes: cleanText(notes, 1000) ?? undefined,
       },
     });
 
@@ -504,6 +571,6 @@ export const updateApplicationStatus = async (req, res) => {
       message: "Status atualizado com sucesso",
     });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    serverError(res, error);
   }
 };

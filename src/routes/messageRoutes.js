@@ -6,7 +6,8 @@ import {
   sendMessage,
   getConversationMessages,
   markAsRead,
-  getUnreadCount
+  getUnreadCount,
+  setTyping
 } from '../controllers/messageController.js';
 
 const router = Router();
@@ -16,6 +17,7 @@ router.get('/conversations/:otherUserId', authMiddleware, getOrCreateConversatio
 router.post('/conversations/:conversationId/messages', authMiddleware, sendMessage);
 router.get('/conversations/:conversationId/messages', authMiddleware, getConversationMessages);
 router.patch('/conversations/:conversationId/read', authMiddleware, markAsRead);
+router.post('/conversations/:conversationId/typing', authMiddleware, setTyping);
 router.get('/unread-count', authMiddleware, getUnreadCount);
 
 export default router;

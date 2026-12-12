@@ -1,6 +1,6 @@
-import { PrismaClient } from "@prisma/client";
+import prisma from "../lib/prisma.js";
+import { badRequest, cleanText, isHttpUrl, notFound, paginationMeta, parseId, parsePagination, serverError } from "../utils/http.js";
 
-const prisma = new PrismaClient();
 
 // ============================================================
 // Função utilitária para criar notificações (usada internamente)
@@ -39,8 +39,7 @@ export const createNotification = async ({
 export const getNotifications = async (req, res) => {
   try {
     const userId = req.userId;
-    const { page = 1, limit = 20 } = req.query;
-    const skip = (parseInt(page) - 1) * parseInt(limit);
+    const { page, limit, skip } = parsePagination(req.query, { defaultLimit: 20 });
 
     const notifications = await prisma.notification.findMany({
       where: { recipientId: userId },
@@ -56,7 +55,7 @@ export const getNotifications = async (req, res) => {
       },
       orderBy: { createdAt: "desc" },
       skip,
-      take: parseInt(limit),
+      take: limit,
     });
 
     const total = await prisma.notification.count({
@@ -70,15 +69,10 @@ export const getNotifications = async (req, res) => {
       success: true,
       data: notifications,
       unreadCount,
-      pagination: {
-        page: parseInt(page),
-        limit: parseInt(limit),
-        total,
-        totalPages: Math.ceil(total / parseInt(limit)),
-      },
+      pagination: paginationMeta({ page, limit }, total),
     });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    serverError(res, error);
   }
 };
 
@@ -95,7 +89,7 @@ export const getUnreadCount = async (req, res) => {
 
     res.json({ success: true, data: { unreadCount: count } });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    serverError(res, error);
   }
 };
 
@@ -122,7 +116,7 @@ export const markAsRead = async (req, res) => {
 
     res.json({ success: true, message: "Notificação marcada como lida" });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    serverError(res, error);
   }
 };
 
@@ -143,7 +137,7 @@ export const markAllAsRead = async (req, res) => {
       message: "Todas as notificações marcadas como lidas",
     });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    serverError(res, error);
   }
 };
 
@@ -167,6 +161,6 @@ export const deleteNotification = async (req, res) => {
 
     res.json({ success: true, message: "Notificação deletada" });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    serverError(res, error);
   }
 };
