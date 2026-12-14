@@ -1,4 +1,5 @@
 import prisma from "../lib/prisma.js";
+import { notifyEveryone } from "./notificationController.js";
 import { badRequest, cleanText, isHttpUrl, notFound, paginationMeta, parseId, parsePagination, serverError } from "../utils/http.js";
 
 const sellerSelect = {
@@ -33,7 +34,7 @@ export async function getProducts(req, res) {
     const products = await prisma.product.findMany({
       where,
       take: 200,
-      orderBy: { createdAt: "desc" },
+      orderBy: [{ featuredUntil: "desc" }, { createdAt: "desc" }],
       include: { seller: { select: sellerSelect } },
     });
     products.sort((a, b) => Number(isVip(b.seller)) - Number(isVip(a.seller)) || b.createdAt - a.createdAt);
@@ -109,6 +110,12 @@ export async function createProduct(req, res) {
         },
         include: { seller: { select: sellerSelect } },
       });
+    });
+    await notifyEveryone({
+      senderId: req.userId,
+      type: "product",
+      productId: product.id,
+      body: `${product.name} · ${product.city}`,
     });
     res.status(201).json({ success: true, data: { ...product, reserved: false, isVip: isVip(product.seller) } });
   } catch (error) {

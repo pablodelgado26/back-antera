@@ -111,3 +111,42 @@ export async function cancelVip(req, res) {
     res.status(500).json({ success: false, error: "Não foi possível cancelar a assinatura." });
   }
 }
+
+// Plano Empresa: perfil de empresa com vagas e produtos em destaque.
+// Por enquanto ativação demonstrativa/fundadora; na Play Store a cobrança
+// será via Google Play Billing (assinatura), que chamará esta ativação.
+export async function activateCompanyPlan(req, res) {
+  const days = [30, 90].includes(req.body?.days) ? req.body.days : 30;
+  try {
+    const result = await prisma.$transaction(async transaction => {
+      const user = await transaction.user.findUnique({
+        where: { id: req.userId },
+        select: { id: true, accountType: true, companyPlanUntil: true },
+      });
+      if (!user) throw Object.assign(new Error("Usuário não encontrado."), { status: 404 });
+      const now = new Date();
+      const current = user.companyPlanUntil && new Date(user.companyPlanUntil) > now
+        ? new Date(user.companyPlanUntil)
+        : now;
+      const until = new Date(current.getTime() + days * 86400000);
+      await transaction.user.update({
+        where: { id: user.id },
+        data: { companyPlanUntil: until, accountType: "Empresa/vendedor" },
+      });
+      await transaction.job.updateMany({
+        where: { postedById: user.id, isActive: true },
+        data: { featuredUntil: until },
+      });
+      await transaction.product.updateMany({
+        where: { sellerId: user.id },
+        data: { featuredUntil: until },
+      });
+      return { companyPlanUntil: until };
+    });
+    res.status(201).json({ success: true, data: { ...result, demo: true, charged: false } });
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ success: false, error: error.message });
+    console.error("Erro ao ativar Plano Empresa:", error);
+    res.status(500).json({ success: false, error: "Não foi possível ativar o Plano Empresa." });
+  }
+}

@@ -1,4 +1,5 @@
 import prisma from "../lib/prisma.js";
+import { notifyEveryone } from "./notificationController.js";
 import { badRequest, cleanText, isHttpUrl, notFound, paginationMeta, parseId, parsePagination, serverError } from "../utils/http.js";
 
 
@@ -109,6 +110,12 @@ export const createJob = async (req, res) => {
       });
     });
 
+    await notifyEveryone({
+      senderId: req.userId,
+      type: "job",
+      jobId: job.id,
+      body: `${job.title} · ${job.location}`,
+    });
     res.status(201).json({
       success: true,
       data: {
@@ -164,7 +171,7 @@ export const getAllJobs = async (req, res) => {
       where,
       skip,
       take: limit,
-      orderBy: [{ createdAt: "desc" }],
+      orderBy: [{ featuredUntil: "desc" }, { createdAt: "desc" }],
       include: {
         company: true,
         postedBy: {

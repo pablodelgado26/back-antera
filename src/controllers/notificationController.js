@@ -11,6 +11,8 @@ export const createNotification = async ({
   type,
   postId = null,
   commentId = null,
+  jobId = null,
+  productId = null,
   body = null,
 }) => {
   // Não notifica o próprio usuário
@@ -24,6 +26,8 @@ export const createNotification = async ({
         type,
         postId,
         commentId,
+        jobId,
+        productId,
         body,
       },
     });
@@ -162,5 +166,29 @@ export const deleteNotification = async (req, res) => {
     res.json({ success: true, message: "Notificação deletada" });
   } catch (error) {
     serverError(res, error);
+  }
+};
+
+// Avisa os outros usuários sobre vaga/produto novo (limite de segurança).
+export const notifyEveryone = async ({ senderId, type, jobId = null, productId = null, body = null }) => {
+  try {
+    const recipients = await prisma.user.findMany({
+      where: { id: { not: senderId } },
+      select: { id: true },
+      take: 500,
+    });
+    if (!recipients.length) return;
+    await prisma.notification.createMany({
+      data: recipients.map(recipient => ({
+        recipientId: recipient.id,
+        senderId,
+        type,
+        jobId,
+        productId,
+        body,
+      })),
+    });
+  } catch (error) {
+    console.error("Erro ao notificar usuários:", error.message);
   }
 };
